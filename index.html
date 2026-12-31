@@ -86,6 +86,17 @@ async function sync(){
       const res=await gh(url,{method:'PUT',body:JSON.stringify({message:'Sync InsyncMarketing',content:enc(JSON.stringify(data)),sha:f?.sha})});
       cfg.sha=res.content.sha;cfg.dirty=rev!==snap;
     }
+    const ib=await gh('/contents/inbox.json');
+    if(ib){
+      const items=JSON.parse(dec(ib.content||(await gh('/git/blobs/'+ib.sha)).content));
+      data.seen=data.seen||[];let n=0;
+      for(const i of items){
+        if(data.seen.includes(i.id)||!proj(i.project))continue;
+        data.seen.push(i.id);n++;
+        if(!data.leads.some(l=>l.email===i.email))data.leads.unshift({id:uid(),business:i.business,contact:'',email:i.email,area:i.area,project:i.project,sourced:i.sourced,status:'New',comments:[{at:new Date().toISOString(),text:'Auto-sourced from '+i.source}],sent:'',fu:0,nextFU:''});
+      }
+      if(n){save();if(!document.activeElement.matches('input,textarea'))render()}
+    }
     cfg.syncedAt=Date.now();store();
   }catch(e){err=e.message}
   busy=false;status();
@@ -105,7 +116,7 @@ function compose(id,mailApp){
   if(['Not Interested','Non-Responsive'].includes(l.status))return alert('This lead is closed. Do not email them again.');
   const fill=s=>s.replace(/{{\s*(\w+)\s*}}/g,(m,k)=>({businessName:l.business,contactName:l.contact||'team',area:l.area})[k]??m);
   let su=fill(p.subject),body=fill(p.body);
-  if(l.sent){su='Re: '+su;body=`Good day ${l.contact||l.business+' team'}, I am following up on my email of ${l.sent}. Would a 10 minute demo suit you? Regards, InsyncMarketing. Reply STOP and I will not follow up.`}
+  if(l.sent){su='Re: '+su;body=`Good day ${l.contact||l.business+' team'}, I am following up on my email of ${l.sent}. Would a quick chat suit you? Regards, InsyncMarketing. Reply STOP and I will not follow up.`}
   const q=encodeURIComponent;
   if(mailApp)location.href=`mailto:${q(l.email)}?subject=${q(su)}&body=${q(body)}`;
   else window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${q(l.email)}&su=${q(su)}&body=${q(body)}`,'_blank');
@@ -166,6 +177,7 @@ function todayView(){
   <input name="email" type="email" placeholder="Publicly listed business email" required>
   <input value="${esc(area)}" readonly aria-label="Area"><input value="${ymd()}" readonly aria-label="Date">
   <button class="btn pri">Add Lead</button></form>
+  <div class="card grid gap-2"><h3>Paste many leads</h3><textarea id="bulk" rows="5" placeholder="School name | email (one per line)"></textarea>${btn('Add all to '+esc(area),'addBulk()','pri')}</div>
   <h3>Today's leads</h3>${added.map(card).join('')||empty('No leads yet today. Add your first one above.')}`;
 }
 function addLead(e){
@@ -178,6 +190,17 @@ function addLead(e){
   data.leads.unshift({id:uid(),business:f.get('business').trim(),contact:f.get('contact').trim(),email,area:p.areas[p.areaIdx],project:p.id,sourced:ymd(),status:'New',comments:[],sent:'',fu:0,nextFU:''});
   save();render();
 }
+function addBulk(){
+  const p=proj(data.active);let n=0,skip=[];
+  $('bulk').value.split('\n').filter(x=>x.trim()).forEach(line=>{
+    const[business,email='']=line.split('|').map(x=>x.trim()),e=email.toLowerCase();
+    if(!business||!/^\S+@\S+\.\S+$/.test(e)||data.leads.some(l=>l.email===e))return skip.push(line);
+    data.leads.unshift({id:uid(),business,contact:'',email:e,area:p.areas[p.areaIdx],project:p.id,sourced:ymd(),status:'New',comments:[],sent:'',fu:0,nextFU:''});n++;
+  });
+  if(n)save();
+  alert(`Added ${n}.`+(skip.length?` Skipped (duplicate or invalid):\n${skip.join('\n')}`:''));
+  render();
+}
 function nextArea(id){
   const p=proj(id);
   if(!confirm(`Mark ${p.areas[p.areaIdx]} as exhausted?`))return;
@@ -186,6 +209,8 @@ function nextArea(id){
   save();render();
 }
 function projectsView(){
+  const ed=proj('ed');
+  if(ed&&ed.find===undefined)Object.assign(ed,{find:'school',must:'private, independent, college, academy, akademie, christian, montessori',skip:'parent portal, parents portal, parent login, d6.co.za'});
   if(editing){
     const p=proj(editing)||{name:'',desc:'',target:15,areas:['','','','',''],areaIdx:0,subject:'',body:''};
     const f=(n,label,v,x='')=>`<label class="mute">${label}<input name="${n}" value="${esc(v)}" ${x}></label>`;
@@ -193,6 +218,9 @@ function projectsView(){
     return`<form class="card grid gap-2" onsubmit="saveProject(event)">
     ${f('name','Name',p.name,'required')}${t('desc','Prompt Description',p.desc)}
     ${f('target','Target emails per day (10 to 30)',p.target,'type="number" min="10" max="30" required')}
+    ${f('find','Auto-search: business types, comma separated (e.g. school, funeral directors, guest house)',p.find||'','required')}
+    ${f('must','Name must include one of (optional)',p.must||'')}
+    ${f('skip','Skip if their website says (optional)',p.skip||'')}
     ${p.areas.map((a,i)=>f('a'+i,'Area '+(i+1),a,'required')).join('')}
     <label class="mute">Current area<select name="areaIdx">${opts([0,1,2,3,4].map(i=>[String(i),'Area '+(i+1)]),String(p.areaIdx))}</select></label>
     ${f('subject','Email Subject Template',p.subject,'required')}${t('body','Email Body ({{businessName}}, {{contactName}}, {{area}})',p.body)}
@@ -208,7 +236,7 @@ function saveProject(e){
   if(!p){p={id:uid(),done:false};data.projects.push(p)}
   const idx=+f.areaIdx;
   if(idx!==p.areaIdx)p.done=false;
-  Object.assign(p,{name:f.name,desc:f.desc,target:clamp(f.target),areas:[0,1,2,3,4].map(i=>f['a'+i]),areaIdx:idx,subject:f.subject,body:f.body});
+  Object.assign(p,{name:f.name,desc:f.desc,target:clamp(f.target),areas:[0,1,2,3,4].map(i=>f['a'+i]),areaIdx:idx,find:f.find,must:f.must,skip:f.skip,subject:f.subject,body:f.body});
   editing=null;save();render();
 }
 function removeProject(id){

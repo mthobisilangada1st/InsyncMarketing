@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>InsyncMarketing</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Michroma&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<style>
+:root{--bg:#0d1520;--card:#162233;--line:#2a3b52;--ink:#e8eef6;--mute:#93a5bd;--acc:#35d0ba;--on:#062b26}
+:root.day{--bg:#eef2f6;--card:#fff;--line:#d3dde8;--ink:#132033;--mute:#566a83;--acc:#0b7d6e;--on:#fff}
+body{background:var(--bg);color:var(--ink);font-family:Inter,sans-serif}
+h1,h2,h3{font-family:Michroma,sans-serif}
+h2{font-size:1rem}h3{font-size:.8rem;line-height:1.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;min-width:0;overflow-wrap:anywhere}
+input,select,textarea{width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:16px}
+.btn{border:1px solid var(--line);border-radius:8px;padding:7px 12px;font-size:.85rem;font-weight:600}
+.pri{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.red{border:2px solid #ef4444;background:rgba(239,68,68,.18)}
+.mute{color:var(--mute);font-size:.85rem}
+nav button.on{color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+:focus-visible{outline:2px solid var(--acc)}
+</style>
+</head>
+<body>
+<header class="sticky top-0 z-10 flex items-center justify-between gap-2 px-4 py-3 border-b" style="background:var(--card);border-color:var(--line)">
+  <div><h1 class="text-sm">InsyncMarketing</h1><div id="sync" class="mute" role="status"></div></div>
+  <button class="btn" id="mode" onclick="toggleMode()"></button>
+</header>
+<nav id="nav" class="fixed bottom-0 inset-x-0 z-10 grid grid-cols-6 gap-1 p-1 border-t md:top-20 md:bottom-auto md:left-3 md:right-auto md:w-40 md:grid-cols-1 md:border-0" style="background:var(--card);border-color:var(--line);padding-bottom:max(4px,env(safe-area-inset-bottom))"></nav>
+<main id="main" class="p-3 pb-24 md:ml-44 md:pb-8 max-w-4xl grid grid-cols-1 gap-3"></main>
+
+<script>
+const KEY='insyncMarketing', CFG='insyncMarketingCfg';
+const STATUS=['New','Drafted','Sent','Replied','Interested','Meeting Booked','Not Interested','Non-Responsive'];
+const TABS=['Today','Projects','Pipeline','Follow-Ups','Analytics','Settings'];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const ymd=(d=new Date())=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const clamp=n=>Math.min(30,Math.max(10,parseInt(n)||15));
+function addBiz(date,n){const d=new Date(date+'T12:00');while(n>0){d.setDate(d.getDate()+1);if(d.getDay()%6)n--}return ymd(d)}
+function read(k){try{return JSON.parse(localStorage.getItem(k))}catch(e){return null}}
+
+const seed={projects:[{id:'ed',name:'Insync Ed Portal',desc:'South African private schools that do not have a Parents Portal on their website or website at all. Publicly listed business emails only, POPIA compliant.',target:15,areas:['Gauteng','Western Cape','Limpopo','KZN','Mpumalanga'],areaIdx:0,done:false,
+subject:'A Parents Portal for {{businessName}}',
+body:'Good day {{businessName}} team, I noticed schools in {{area}} are moving parent communication, fees and reports into one secure portal. We built Insync Ed Portal for South African private schools. Open to a 10 minute demo this week? Regards, InsyncMarketing. Reply STOP and I will not follow up.'}],leads:[],gaps:[3,4,5,5],active:'ed'};
+let data=read(KEY)||seed, cfg=read(CFG)||{mode:'night'};
+let tab='Today', editing=null, filt={q:'',project:'',status:'',area:''}, busy=false, rev=0, timer, err='';
+
+function store(){try{localStorage.setItem(KEY,JSON.stringify(data));localStorage.setItem(CFG,JSON.stringify(cfg))}catch(e){alert('Could not save on this device. Export a backup in Settings.')}}
+function save(){rev++;cfg.dirty=true;store();status();clearTimeout(timer);timer=setTimeout(sync,4000)}
+function status(){
+  const t=cfg.syncedAt?new Date(cfg.syncedAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false}):'';
+  $('sync').textContent=!navigator.onLine?'Offline - will sync later':!cfg.token?'Saved locally • GitHub not set up':err?'Saved locally • Sync failed: '+err:busy?'Saved locally • Syncing…':cfg.dirty?'Saved locally • Sync pending':'Saved locally • Synced to GitHub '+t;
+}
+function toggleMode(){cfg.mode=cfg.mode==='day'?'night':'day';store();theme()}
+function theme(){document.documentElement.classList.toggle('day',cfg.mode==='day');$('mode').textContent=cfg.mode==='day'?'Night mode':'Day mode'}
+
+/* GitHub sync */
+const enc=s=>{let b='';new TextEncoder().encode(s).forEach(c=>b+=String.fromCharCode(c));return btoa(b)};
+const dec=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g,'')),c=>c.charCodeAt(0)));
+async function gh(path,opt={}){
+  const r=await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}${path}`,{...opt,cache:'no-store',headers:{Authorization:'Bearer '+cfg.token,Accept:'application/vnd.github+json'}});
+  if(r.status===404&&!opt.method&&path)return null;
+  if(!r.ok)throw Error('GitHub '+r.status);
+  return r.json();
+}
+async function sync(){
+  if(busy||!cfg.token||!navigator.onLine)return status();
+  busy=true;err='';status();
+  try{
+    const repo=await gh('');
+    if(!repo.private)throw Error('data repo must be private');
+    const url='/contents/insyncmarketing-data.json';
+    const f=await gh(url);
+    if(f&&f.sha!==cfg.sha){
+      if(!cfg.dirty||!confirm('GitHub has different data.\nOK = keep THIS device\nCancel = use GitHub copy')){
+        const c=f.content||(await gh('/git/blobs/'+f.sha)).content;
+        data=JSON.parse(dec(c));cfg.dirty=false;editing=null;store();render();
+      }
+      cfg.sha=f.sha;
+    }
+    if(!f||cfg.dirty){
+      const snap=rev;
+      const res=await gh(url,{method:'PUT',body:JSON.stringify({message:'Sync InsyncMarketing',content:enc(JSON.stringify(data)),sha:f?.sha})});
+      cfg.sha=res.content.sha;cfg.dirty=rev!==snap;
+    }
+    cfg.syncedAt=Date.now();store();
+  }catch(e){err=e.message}
+  busy=false;status();
+}
+
+/* Helpers */
+const proj=id=>data.projects.find(p=>p.id===id);
+const lead=id=>data.leads.find(l=>l.id===id);
+const opts=(list,sel,all)=>(all?`<option value="">${all}</option>`:'')+list.map(o=>{const[v,t]=Array.isArray(o)?o:[o,o];return`<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(t)}</option>`}).join('');
+const btn=(t,fn,c='')=>`<button class="btn ${c}" onclick="${fn}">${t}</button>`;
+const empty=t=>`<p class="card mute">${t}</p>`;
+const due=()=>data.leads.filter(l=>l.nextFU&&l.nextFU<=ymd()).sort((a,b)=>a.nextFU.localeCompare(b.nextFU));
+function expire(){let n=0;data.leads.forEach(l=>{if(l.status==='Sent'&&l.closeOn&&l.closeOn<=ymd()){l.status='Non-Responsive';l.closeOn='';n++}});if(n)save()}
+
+function compose(id,mailApp){
+  const l=lead(id),p=proj(l.project);
+  if(['Not Interested','Non-Responsive'].includes(l.status))return alert('This lead is closed. Do not email them again.');
+  const fill=s=>s.replace(/{{\s*(\w+)\s*}}/g,(m,k)=>({businessName:l.business,contactName:l.contact||'team',area:l.area})[k]??m);
+  let su=fill(p.subject),body=fill(p.body);
+  if(l.sent){su='Re: '+su;body=`Good day ${l.contact||l.business+' team'}, I am following up on my email of ${l.sent}. Would a 10 minute demo suit you? Regards, InsyncMarketing. Reply STOP and I will not follow up.`}
+  const q=encodeURIComponent;
+  if(mailApp)location.href=`mailto:${q(l.email)}?subject=${q(su)}&body=${q(body)}`;
+  else window.open(`https://mail.google.com/mail/?view=cm&fs=1&to=${q(l.email)}&su=${q(su)}&body=${q(body)}`,'_blank');
+  if(l.status==='New'){l.status='Drafted';save();render()}
+}
+function markSent(id){
+  const l=lead(id);
+  l.status='Sent';l.sent=ymd();l.fu=0;l.closeOn='';l.nextFU=addBiz(ymd(),data.gaps[0]);
+  log(l,'Marked sent');
+}
+function followed(id){
+  const l=lead(id);l.fu++;
+  if(l.fu<3)l.nextFU=addBiz(ymd(),data.gaps[l.fu]);
+  else{l.nextFU='';l.closeOn=addBiz(ymd(),data.gaps[3])}
+  log(l,`Follow-up ${l.fu} sent`);
+}
+function log(l,text){l.comments.push({at:new Date().toISOString(),text});save();render()}
+function comment(id){const t=prompt('Status update for '+lead(id).business);if(t?.trim())log(lead(id),t.trim())}
+function setStatus(id,s){
+  const l=lead(id);
+  if(s==='Sent'&&!l.sent)return markSent(id);
+  l.status=s;l.closeOn='';
+  if(!['Sent','Drafted'].includes(s))l.nextFU='';
+  else if(s==='Sent'&&l.fu<3)l.nextFU=l.nextFU||addBiz(ymd(),data.gaps[l.fu]);
+  log(l,'Status: '+s);
+}
+function removeLead(id){if(confirm('Delete this lead and its history?')){data.leads=data.leads.filter(l=>l.id!==id);save();render()}}
+
+function card(l){
+  const closed=['Not Interested','Non-Responsive'].includes(l.status);
+  return`<article class="card ${l.status==='Non-Responsive'?'red':''}">
+  <b>${esc(l.business)}</b><div class="mute">${esc(l.contact||'No contact name')}, ${esc(l.email)}<br>${esc(proj(l.project)?.name)}, ${esc(l.area)}<br>Sourced ${l.sourced}. Sent ${l.sent||'not yet'}. Follow-ups ${l.fu}. Next ${l.nextFU||'none'}.</div>
+  <select class="my-2" aria-label="Status" onchange="setStatus('${l.id}',this.value)">${opts(STATUS,l.status)}</select>
+  <div class="flex flex-wrap gap-2">
+  ${closed?'':btn('Draft in Gmail',`compose('${l.id}')`,'pri')+btn('Mail app',`compose('${l.id}',1)`)}
+  ${!l.sent&&!closed?btn('Mark Sent',`markSent('${l.id}')`):''}
+  ${l.nextFU&&l.nextFU<=ymd()?btn(`Mark follow-up ${l.fu+1} sent`,`followed('${l.id}')`,'pri'):''}
+  ${btn('Add Comment',`comment('${l.id}')`)}${btn('Delete',`removeLead('${l.id}')`)}</div>
+  <details class="mt-2 mute"><summary>Comments (${l.comments.length})</summary>${l.comments.slice().reverse().map(c=>`<p class="mt-1">${new Date(c.at).toLocaleString('en-ZA')}: ${esc(c.text)}</p>`).join('')}</details></article>`;
+}
+
+/* Views */
+function todayView(){
+  const live=data.projects.filter(p=>!p.done);
+  const p=live.find(x=>x.id===data.active)||live[0];
+  if(!p)return empty('No active project. Create one in Projects.');
+  data.active=p.id;
+  const mine=data.leads.filter(l=>l.project===p.id), added=mine.filter(l=>l.sourced===ymd());
+  const sent=mine.filter(l=>l.sent===ymd()).length, area=p.areas[p.areaIdx];
+  return`<div class="card"><select aria-label="Active project" onchange="data.active=this.value;save();render()">${opts(live.map(x=>[x.id,x.name]),p.id)}</select>
+  <h2 class="mt-3">Area ${p.areaIdx+1}/5: ${esc(area)}</h2>
+  <p class="my-2">Target ${p.target}. Added ${added.length}. Sent ${sent}.</p>
+  <progress class="w-full" max="${p.target}" value="${sent}"></progress>
+  ${btn('Area Exhausted - Move to Next Area',`nextArea('${p.id}')`)}</div>
+  <form class="card grid gap-2" onsubmit="addLead(event)"><h3>Add lead</h3>
+  <input name="business" placeholder="Business / school name" required>
+  <input name="contact" placeholder="Contact name (optional)">
+  <input name="email" type="email" placeholder="Publicly listed business email" required>
+  <input value="${esc(area)}" readonly aria-label="Area"><input value="${ymd()}" readonly aria-label="Date">
+  <button class="btn pri">Add Lead</button></form>
+  <h3>Today's leads</h3>${added.map(card).join('')||empty('No leads yet today. Add your first one above.')}`;
+}
+function addLead(e){
+  e.preventDefault();
+  const f=new FormData(e.target),p=proj(data.active),email=f.get('email').trim().toLowerCase();
+  const dup=data.leads.find(l=>l.email===email);
+  if(dup)return alert(`Already in your pipeline: ${dup.business} (${dup.status})`);
+  const n=data.leads.filter(l=>l.project===p.id&&l.sourced===ymd()).length;
+  if(n>=p.target&&!confirm(`Daily target of ${p.target} reached. Add anyway?`))return;
+  data.leads.unshift({id:uid(),business:f.get('business').trim(),contact:f.get('contact').trim(),email,area:p.areas[p.areaIdx],project:p.id,sourced:ymd(),status:'New',comments:[],sent:'',fu:0,nextFU:''});
+  save();render();
+}
+function nextArea(id){
+  const p=proj(id);
+  if(!confirm(`Mark ${p.areas[p.areaIdx]} as exhausted?`))return;
+  if(p.areaIdx<4)alert('Moving to new area: '+p.areas[++p.areaIdx]);
+  else{p.done=true;alert('All 5 areas exhausted. Project complete.')}
+  save();render();
+}
+function projectsView(){
+  if(editing){
+    const p=proj(editing)||{name:'',desc:'',target:15,areas:['','','','',''],areaIdx:0,subject:'',body:''};
+    const f=(n,label,v,x='')=>`<label class="mute">${label}<input name="${n}" value="${esc(v)}" ${x}></label>`;
+    const t=(n,label,v)=>`<label class="mute">${label}<textarea name="${n}" rows="5" required>${esc(v)}</textarea></label>`;
+    return`<form class="card grid gap-2" onsubmit="saveProject(event)">
+    ${f('name','Name',p.name,'required')}${t('desc','Prompt Description',p.desc)}
+    ${f('target','Target emails per day (10 to 30)',p.target,'type="number" min="10" max="30" required')}
+    ${p.areas.map((a,i)=>f('a'+i,'Area '+(i+1),a,'required')).join('')}
+    <label class="mute">Current area<select name="areaIdx">${opts([0,1,2,3,4].map(i=>[String(i),'Area '+(i+1)]),String(p.areaIdx))}</select></label>
+    ${f('subject','Email Subject Template',p.subject,'required')}${t('body','Email Body ({{businessName}}, {{contactName}}, {{area}})',p.body)}
+    <button class="btn pri">Save project</button>${btn('Cancel','event.preventDefault();editing=null;render()')}</form>`;
+  }
+  return btn('New project',"editing='new';render()",'pri')+data.projects.map(p=>`<div class="card"><h3>${esc(p.name)}</h3><p class="mute my-2">${esc(p.desc)}<br>${p.done?'Completed':`Area ${p.areaIdx+1}/5: ${esc(p.areas[p.areaIdx])}`}, ${p.target} a day</p>
+  <div class="flex flex-wrap gap-2">${btn('Edit',`editing='${p.id}';render()`)}${btn('Delete',`removeProject('${p.id}')`)}${p.done?'':btn('Area Exhausted - Move to Next Area',`nextArea('${p.id}')`)}</div></div>`).join('');
+}
+function saveProject(e){
+  e.preventDefault();
+  const f=Object.fromEntries(new FormData(e.target));
+  let p=proj(editing);
+  if(!p){p={id:uid(),done:false};data.projects.push(p)}
+  const idx=+f.areaIdx;
+  if(idx!==p.areaIdx)p.done=false;
+  Object.assign(p,{name:f.name,desc:f.desc,target:clamp(f.target),areas:[0,1,2,3,4].map(i=>f['a'+i]),areaIdx:idx,subject:f.subject,body:f.body});
+  editing=null;save();render();
+}
+function removeProject(id){
+  const n=data.leads.filter(l=>l.project===id).length;
+  if(!confirm(`Delete this project AND its ${n} leads, including opt-out records?`))return;
+  data.projects=data.projects.filter(p=>p.id!==id);data.leads=data.leads.filter(l=>l.project!==id);save();render();
+}
+function pipelineView(){
+  const areas=[...new Set([...data.projects.flatMap(p=>p.areas),...data.leads.map(l=>l.area)])];
+  const s=(k,list,all)=>`<select aria-label="${all}" onchange="filt.${k}=this.value;list()">${opts(list,filt[k],all)}</select>`;
+  return`<div class="card grid gap-2 md:grid-cols-4"><input placeholder="Search leads" value="${esc(filt.q)}" oninput="filt.q=this.value;list()">${s('project',data.projects.map(p=>[p.id,p.name]),'All projects')}${s('status',STATUS,'All statuses')}${s('area',areas,'All areas')}</div><div id="list" class="grid gap-3"></div>`;
+}
+function list(){
+  const q=filt.q.toLowerCase();
+  const r=data.leads.filter(l=>['project','status','area'].every(k=>!filt[k]||l[k]===filt[k])&&[l.business,l.contact,l.email,...l.comments.map(c=>c.text)].join(' ').toLowerCase().includes(q));
+  $('list').innerHTML=`<p class="mute">${r.length} leads</p>`+r.map(card).join('');
+}
+function analyticsView(){
+  const L=data.leads, contacted=L.filter(l=>l.sent), good=contacted.filter(l=>['Replied','Interested','Meeting Booked'].includes(l.status));
+  const bars=(title,rows)=>`<div class="card"><h3 class="mb-2">${title}</h3>${rows.map(([k,v])=>`<div class="flex justify-between mute"><span>${esc(k)}</span><b>${v}</b></div><progress class="w-full" max="${Math.max(1,...rows.map(r=>r[1]))}" value="${v}"></progress>`).join('')}</div>`;
+  const days=[...Array(7)].map((_,i)=>{const d=new Date();d.setDate(d.getDate()-6+i);return[ymd(d),L.filter(l=>l.sent===ymd(d)).length]});
+  return`<div class="card">Leads ${L.length}. Contacted ${contacted.length}. Positive reply rate ${contacted.length?Math.round(good.length/contacted.length*100):0}%.</div>`
+  +bars('First emails, last 7 days',days)+bars('By status',STATUS.map(s=>[s,L.filter(l=>l.status===s).length]))
+  +bars('By area',[...new Set(L.map(l=>l.area))].map(a=>[a,L.filter(l=>l.area===a).length]));
+}
+function settingsView(){
+  const f=(n,label,v,type='text')=>`<label class="mute">${label}<input name="${n}" type="${type}" value="${esc(v)}" autocomplete="off"></label>`;
+  return`<form class="card grid gap-2" onsubmit="saveSettings(event)"><h3>GitHub sync</h3>
+  <p class="mute">Use a separate PRIVATE repo for data (not your public Pages repo), with at least one commit. Create a fine-grained token for that repo only, with Contents: Read and write. The token stays on this device.</p>
+  ${f('owner','GitHub username',cfg.owner||'')}${f('repo','Private data repo',cfg.repo||'')}${f('token','Token',cfg.token||'','password')}
+  <h3 class="mt-2">Follow-up gaps (business days)</h3>
+  ${['After first email','After follow-up 1','After follow-up 2','Then mark Non-Responsive after'].map((t,i)=>f('g'+i,t,data.gaps[i],'number')).join('')}
+  <button class="btn pri">Save and sync</button></form>
+  <div class="card grid gap-2"><h3>Backup</h3>${btn('Export backup','exportData()')}<label class="mute">Import backup<input type="file" accept=".json" onchange="importData(this.files[0])"></label></div>`;
+}
+function saveSettings(e){
+  e.preventDefault();
+  const f=Object.fromEntries(new FormData(e.target));
+  if(f.owner!==cfg.owner||f.repo!==cfg.repo)cfg.sha='';
+  Object.assign(cfg,{owner:f.owner.trim(),repo:f.repo.trim(),token:f.token.trim()});
+  const gaps=[0,1,2,3].map(i=>Math.max(1,parseInt(f['g'+i])||3));
+  if(String(gaps)!==String(data.gaps)){data.gaps=gaps;save()}else store();
+  err='';sync();
+}
+function exportData(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=`insyncmarketing-${ymd()}.json`;a.click()}
+async function importData(file){
+  try{const d=JSON.parse(await file.text());if(!d.projects||!d.leads||!d.gaps)throw 0;if(confirm('Replace all current data with this backup?')){data=d;save();render()}}
+  catch(e){alert('That is not an InsyncMarketing backup.')}
+}
+
+function render(){
+  expire();
+  const n=due().length;
+  $('nav').innerHTML=TABS.map(t=>`<button class="rounded-lg py-3 text-[10px] md:text-sm font-semibold ${t===tab?'on':''}" onclick="tab='${t}';editing=null;render()">${t}${t==='Follow-Ups'&&n?` (${n})`:''}</button>`).join('');
+  const views={Today:todayView,Projects:projectsView,Pipeline:pipelineView,'Follow-Ups':()=>due().map(l=>`<p class="mute">${l.nextFU<ymd()?'Overdue since '+l.nextFU:'Due today'}</p>${card(l)}`).join('')||empty('No follow-ups due. Mark an email as Sent to start a sequence.'),Analytics:analyticsView,Settings:settingsView};
+  $('main').innerHTML=`<h2>${tab}</h2>`+views[tab]();
+  if(tab==='Pipeline')list();
+}
+addEventListener('online',sync);
+addEventListener('offline',status);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!document.activeElement.matches('input,textarea'))sync()});
+theme();render();status();sync();
+</script>
+</body>
+</html>

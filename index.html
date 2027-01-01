@@ -102,6 +102,16 @@ async function sync(){
   busy=false;status();
 }
 
+  async function findLeads(){
+  if(!cfg.token)return alert('Set up GitHub in Settings first.');
+  try{
+    const repo=await gh('');
+    const r=await fetch(`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/actions/workflows/daily-leads.yml/dispatches`,{method:'POST',headers:{Authorization:'Bearer '+cfg.token,Accept:'application/vnd.github+json'},body:JSON.stringify({ref:repo.default_branch})});
+    if(!r.ok)throw Error('GitHub '+r.status);
+    alert('Search started. Reopen the app in a few minutes.');
+  }catch(e){alert('Could not start the search: '+e.message)}
+  }
+
 /* Helpers */
 const proj=id=>data.projects.find(p=>p.id===id);
 const lead=id=>data.leads.find(l=>l.id===id);
@@ -170,7 +180,7 @@ function todayView(){
   <h2 class="mt-3">Area ${p.areaIdx+1}/5: ${esc(area)}</h2>
   <p class="my-2">Target ${p.target}. Added ${added.length}. Sent ${sent}.</p>
   <progress class="w-full" max="${p.target}" value="${sent}"></progress>
-  ${btn('Area Exhausted - Move to Next Area',`nextArea('${p.id}')`)}</div>
+  ${btn('Area Exhausted - Move to Next Area',`nextArea('${p.id}')`)} ${btn('Find new leads','findLeads()','pri')}</div>
   <form class="card grid gap-2" onsubmit="addLead(event)"><h3>Add lead</h3>
   <input name="business" placeholder="Business / school name" required>
   <input name="contact" placeholder="Contact name (optional)">
